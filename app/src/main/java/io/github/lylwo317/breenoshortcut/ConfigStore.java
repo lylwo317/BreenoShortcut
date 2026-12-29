@@ -14,6 +14,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * 配置数据模型、常量定义及本地/跨进程读写工具类。
+ */
 public final class ConfigStore {
     public static final String SELF_PKG = "io.github.lylwo317.breenoshortcut";
     public static final String BREENO_PKG = "com.heytap.speechassist";
@@ -50,6 +53,9 @@ public final class ConfigStore {
 
     private static final String[] WAKE_PREFIXES = new String[]{"小布小布", "你好小布", "小布"};
 
+    /**
+     * 单条语音口令与桌面快捷方式的映射规则。
+     */
     public static final class Rule {
         public String pkg;
         public String id;
@@ -59,12 +65,21 @@ public final class ConfigStore {
         public String customSpeak = "";
         public boolean enabled = true;
 
+        /**
+         * 构造空规则实例，供 JSON 反序列化使用。
+         */
         public Rule() {}
 
+        /**
+         * 使用默认播报配置构造规则（跟随全局播报内容）。
+         */
         public Rule(String pkg, String id, String label, String[] phrases, boolean enabled) {
             this(pkg, id, label, phrases, "", enabled);
         }
 
+        /**
+         * 构造规则并清理口令数组中的空白项。
+         */
         public Rule(String pkg, String id, String label, String[] phrases, String customSpeak, boolean enabled) {
             this.pkg = pkg;
             this.id = id;
@@ -79,6 +94,9 @@ public final class ConfigStore {
             }
         }
 
+        /**
+         * 将当前规则序列化为 {@link JSONObject}。
+         */
         public JSONObject toJson() {
             JSONObject obj = new JSONObject();
             try {
@@ -94,6 +112,9 @@ public final class ConfigStore {
             return obj;
         }
 
+        /**
+         * 从 {@link JSONObject} 反序列化规则实例。
+         */
         public static Rule fromJson(JSONObject obj) {
             Rule r = new Rule();
             r.pkg = obj.optString("pkg", "");
@@ -111,6 +132,9 @@ public final class ConfigStore {
             return r;
         }
 
+        /**
+         * 将口令列表拼接为用于界面展示的逗号分隔字符串。
+         */
         public String phrasesDisplay() {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < phrases.size(); i++) {
@@ -121,6 +145,9 @@ public final class ConfigStore {
         }
     }
 
+    /**
+     * 模块全局配置，包含总开关、TTS 设置及所有规则列表。
+     */
     public static final class Config {
         public boolean enabled = true;
         public boolean autoMatchAllPinned = false;
@@ -131,6 +158,9 @@ public final class ConfigStore {
         public String ttsEngine = ENGINE_OPLUS;
         public List<Rule> rules = new ArrayList<>();
 
+        /**
+         * 将当前配置序列化为 {@link JSONObject}。
+         */
         public JSONObject toJson() {
             JSONObject obj = new JSONObject();
             try {
@@ -148,6 +178,9 @@ public final class ConfigStore {
             return obj;
         }
 
+        /**
+         * 将当前配置序列化为带缩进的 JSON 字符串，用于导出展示。
+         */
         public String toPrettyJson() {
             try {
                 return toJson().toString(2);
@@ -156,6 +189,9 @@ public final class ConfigStore {
             }
         }
 
+        /**
+         * 构建归一化口令到启用规则的快速查找表。
+         */
         public Map<String, Rule> buildPhraseMap() {
             Map<String, Rule> map = new HashMap<>();
             for (Rule r : rules) {
@@ -170,6 +206,9 @@ public final class ConfigStore {
             return map;
         }
 
+        /**
+         * 从 JSON 字符串解析配置；为空或解析失败时返回默认配置。
+         */
         public static Config fromJsonString(String raw) {
             if (raw == null || raw.trim().isEmpty()) {
                 return createDefault();
@@ -198,6 +237,9 @@ public final class ConfigStore {
         }
     }
 
+    /**
+     * 创建一份默认配置实例。
+     */
     public static Config createDefault() {
         Config c = new Config();
         c.enabled = true;
@@ -210,7 +252,12 @@ public final class ConfigStore {
         return c;
     }
 
+    /**
+     * 解析规则执行后实际需要播报的文本。
+     * 优先使用规则的自定义播报（{@code "-"} 表示静音）；否则跟随全局配置，并替换 {@code {label}} 占位符。
+     */
     public static String resolveSpeakText(Config cfg, Rule rule) {
+        // 规则级播报设置优先："-" 表示显式静音
         if (rule != null && rule.customSpeak != null && !rule.customSpeak.isEmpty()) {
             if ("-".equals(rule.customSpeak)) {
                 return "";
@@ -218,6 +265,7 @@ public final class ConfigStore {
             String lbl = (rule.label != null && !rule.label.isEmpty()) ? rule.label : rule.id;
             return rule.customSpeak.replace("{label}", lbl == null ? "" : lbl);
         }
+        // 未设置规则级播报时回退到全局播报开关与模板
         if (cfg == null || !cfg.speakOnComplete || cfg.speakText == null || cfg.speakText.trim().isEmpty()) {
             return "";
         }
@@ -226,9 +274,14 @@ public final class ConfigStore {
         return cfg.speakText.trim().replace("{label}", lbl);
     }
 
+    /**
+     * 对语音识别文本进行归一化：去除空白与标点、剥离常见唤醒词前缀并转为小写。
+     */
     public static String normalizeCommand(String raw) {
         if (raw == null) return "";
+        // 去除空白及中英文标点
         String s = raw.replaceAll("[\\s\\p{Punct}。？！，、：；“”‘’]+", "");
+        // 仅剥离首个匹配的唤醒词前缀，且保留至少 1 个有效字符
         for (String wp : WAKE_PREFIXES) {
             if (s.startsWith(wp) && s.length() > wp.length()) {
                 s = s.substring(wp.length());
@@ -238,9 +291,13 @@ public final class ConfigStore {
         return s.trim().toLowerCase(java.util.Locale.ROOT);
     }
 
+    /**
+     * 从本应用 SharedPreferences 读取原始配置 JSON；若不存在则写入默认配置并返回。
+     */
     public static String loadRawLocal(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         String raw = sp.getString(KEY_CONFIG_JSON, null);
+        // 首次安装或存储被清空时自动写入默认配置
         if (raw == null || raw.trim().isEmpty()) {
             Config def = createDefault();
             raw = def.toJson().toString();
@@ -249,22 +306,32 @@ public final class ConfigStore {
         return raw;
     }
 
+    /**
+     * 从本应用 SharedPreferences 加载并解析配置对象。
+     */
     public static Config loadLocal(Context ctx) {
         return Config.fromJsonString(loadRawLocal(ctx));
     }
 
+    /**
+     * 将配置持久化到本地 SharedPreferences，并发送广播实时同步到小布助手进程。
+     */
     public static void saveLocalAndBroadcast(Context ctx, Config cfg) {
         String raw = cfg.toJson().toString();
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_CONFIG_JSON, raw)
                 .apply();
+        // 持久化后立即向小布助手定向发送热更新广播
         Intent bc = new Intent(ACTION_CONFIG_UPDATED);
         bc.setPackage(BREENO_PKG);
         bc.putExtra(EXTRA_CONFIG_JSON, raw);
         ctx.sendBroadcast(bc);
     }
 
+    /**
+     * 供小布助手等外部进程通过 {@link ConfigProvider} 读取配置；失败时回退为默认配置。
+     */
     public static Config loadFromProvider(Context ctx) {
         Cursor c = null;
         try {
@@ -277,6 +344,7 @@ public final class ConfigStore {
             }
         } catch (Throwable ignored) {
         } finally {
+            // 确保跨进程游标及时关闭，避免 Binder/Cursor 泄漏
             if (c != null) {
                 try { c.close(); } catch (Throwable ignored) {}
             }

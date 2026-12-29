@@ -39,6 +39,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 
+/**
+ * libxposed 模块入口，分别注入小布助手（语音识别拦截与取消）和系统桌面（启动快捷方式、查询固定快捷方式与托管 TTS 播报）。
+ */
 public class BreenoShortcutHook extends XposedModule {
     private static final String LOG_TAG = "BreenoShortcut";
     private static final String TAG = "[BreenoShortcut] ";
@@ -82,6 +85,9 @@ public class BreenoShortcutHook extends XposedModule {
     private static volatile Map<String, ConfigStore.Rule> phraseMap = currentConfig.buildPhraseMap();
     private static volatile Map<String, ConfigStore.Rule> pinnedShortcutMap = Collections.emptyMap();
 
+    /**
+     * 统一日志输出，优先走 XposedModule 日志接口，未初始化时回退到 Android Log。
+     */
     private static void logMsg(String msg) {
         BreenoShortcutHook inst = moduleInstance;
         if (inst != null) {
@@ -91,6 +97,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * Hook 指定类上所有与 {@code methodName} 同名的非抽象声明方法。
+     */
     private void hookAllMethods(Class<?> cls, String methodName, XposedInterface.Hooker hooker) {
         for (Method m : cls.getDeclaredMethods()) {
             if (!methodName.equals(m.getName())) continue;
@@ -99,12 +108,18 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * Hook 指定类上声明的全部构造方法。
+     */
     private void hookAllConstructors(Class<?> cls, XposedInterface.Hooker hooker) {
         for (Constructor<?> c : cls.getDeclaredConstructors()) {
             hook(c).intercept(hooker);
         }
     }
 
+    /**
+     * libxposed 目标包就绪回调，按包名分别挂载小布助手或系统桌面的 Hook。
+     */
     @Override
     public void onPackageReady(PackageReadyParam param) {
         moduleInstance = this;
@@ -123,6 +138,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 在系统桌面进程后台线程中执行 TTS 播报（避开 ColorOS Hans 冻结），目标引擎不可用时回退系统默认引擎。
+     */
     private static void speakInLauncher(final Context appCtx, final String text, final String enginePkg, final long delayMs) {
         if (appCtx == null || text == null || text.trim().isEmpty()) return;
         final String cleanText = text.trim();
@@ -134,6 +152,7 @@ public class BreenoShortcutHook extends XposedModule {
                     if (delayMs > 0) {
                         Thread.sleep(delayMs);
                     }
+                    // 优先使用指定引擎；未就绪时回退到系统默认 TTS 引擎
                     TextToSpeech tts = ensureLauncherTts(appCtx, targetEngine);
                     if (tts == null || !launcherTtsReady) {
                         logMsg(TAG + "Launcher TTS (" + targetEngine + ") not ready, fallback to default");
@@ -162,6 +181,7 @@ public class BreenoShortcutHook extends XposedModule {
                     int res = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, uttId);
                     logMsg(TAG + "Launcher TTS (" + launcherTtsEngine + ") speak [" + cleanText + "] res=" + res);
                     if (res == TextToSpeech.SUCCESS) {
+                        // 等待本次播报结束或超时，避免线程提前退出
                         done.await(4500L, TimeUnit.MILLISECONDS);
                     }
                 } catch (Throwable t) {
@@ -171,11 +191,16 @@ public class BreenoShortcutHook extends XposedModule {
         }, "BreenoShortcut-TTS").start();
     }
 
+    /**
+     * 线程安全地获取或重建指定引擎的桌面宿主 {@link TextToSpeech} 实例。
+     */
     private static TextToSpeech ensureLauncherTts(Context appCtx, final String enginePkg) {
         synchronized (LAUNCHER_TTS_LOCK) {
+            // 同一引擎已就绪时直接复用，避免重复初始化开销
             if (launcherTts != null && launcherTtsReady && enginePkg.equals(launcherTtsEngine)) {
                 return launcherTts;
             }
+            // 切换引擎或旧实例未就绪时先释放，防止连接泄漏
             if (launcherTts != null) {
                 try { launcherTts.shutdown(); } catch (Throwable ignored) {}
                 launcherTts = null;
@@ -189,6 +214,7 @@ public class BreenoShortcutHook extends XposedModule {
                 public void onInit(int status) {
                     if (status == TextToSpeech.SUCCESS && holder[0] != null) {
                         try {
+                            // 使用助手语音通道，与系统语音播报行为保持一致
                             holder[0].setLanguage(Locale.SIMPLIFIED_CHINESE);
                             holder[0].setAudioAttributes(new AudioAttributes.Builder()
                                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -208,6 +234,7 @@ public class BreenoShortcutHook extends XposedModule {
                     ? new TextToSpeech(appCtx, listener)
                     : new TextToSpeech(appCtx, listener, enginePkg);
             try {
+                // 最多等待 3 秒完成异步绑定
                 initLatch.await(3000L, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ignored) {}
             if (launcherTtsReady) {
@@ -220,6 +247,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 向请求方包名回复 {@link ConfigStore#ACTION_PONG} 广播，用于模块作用域连通性检测。
+     */
     private static void sendPong(Context ctx, String replyPkg, String source) {
         if (ctx == null || replyPkg == null || replyPkg.isEmpty()) return;
         try {
@@ -230,12 +260,16 @@ public class BreenoShortcutHook extends XposedModule {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * 在系统桌面进程注册广播接收器，处理快捷方式启动、固定快捷方式查询、TTS 试听与心跳检测。
+     */
     private void hookLauncherReceiver() {
         try {
             XposedInterface.Hooker registerHook = chain -> {
                 Object result = chain.proceed();
                 Object thisObj = chain.getThisObject();
                 if (!(thisObj instanceof Context)) return result;
+                // CAS 确保同一进程内只注册一次广播接收器
                 if (!launcherReceiverRegistered.compareAndSet(false, true)) return result;
                 final Context appCtx = ((Context) thisObj).getApplicationContext();
                 if (appCtx == null) {
@@ -276,6 +310,7 @@ public class BreenoShortcutHook extends XposedModule {
                                     logMsg(TAG + "Launcher failed to start shortcut (" + pkg + "/" + id + "): " + t);
                                 }
                                 if (speakText != null && !speakText.trim().isEmpty()) {
+                                    // 延迟 280ms 播报，避开快捷方式启动瞬间的音频焦点竞争
                                     speakInLauncher(appCtx, speakText, ttsEngine, 280L);
                                 }
                             } else if (ConfigStore.ACTION_QUERY_SHORTCUTS.equals(action)) {
@@ -284,6 +319,7 @@ public class BreenoShortcutHook extends XposedModule {
                                 try {
                                     LauncherApps la = (LauncherApps) context.getSystemService(Context.LAUNCHER_APPS_SERVICE);
                                     if (la == null) return;
+                                    // 仅查询当前用户下已固定到桌面的快捷方式
                                     LauncherApps.ShortcutQuery q = new LauncherApps.ShortcutQuery();
                                     q.setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED);
                                     List<ShortcutInfo> list = la.getShortcuts(q, Process.myUserHandle());
@@ -333,6 +369,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 在小布助手进程初始化配置加载，并注册配置热更新、桌面快捷方式缓存与心跳响应广播接收器。
+     */
     private void hookBreenoConfigSync() {
         try {
             XposedInterface.Hooker initHook = chain -> {
@@ -349,6 +388,7 @@ public class BreenoShortcutHook extends XposedModule {
                     return result;
                 }
                 try {
+                    // 先通过 ContentProvider 拉取最新持久化配置，再监听后续热更新广播
                     applyConfig(ConfigStore.loadFromProvider(appCtx), appCtx);
 
                     IntentFilter filter = new IntentFilter();
@@ -386,6 +426,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 应用新配置并重建口令索引；若开启自动匹配全部桌面快捷方式，则向桌面请求最新快照。
+     */
     private static void applyConfig(ConfigStore.Config cfg, Context ctx) {
         if (cfg == null) return;
         currentConfig = cfg;
@@ -398,6 +441,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 向系统桌面发送广播，请求返回所有已固定的桌面快捷方式列表。
+     */
     private static void requestPinnedSnapshot(Context ctx) {
         try {
             Intent q = new Intent(ConfigStore.ACTION_QUERY_SHORTCUTS);
@@ -407,6 +453,9 @@ public class BreenoShortcutHook extends XposedModule {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * 解析桌面返回的快捷方式 JSON，刷新用于自动匹配的归一化映射缓存（排除小布和本模块自身）。
+     */
     private static void updatePinnedCache(String json) {
         Map<String, ConfigStore.Rule> map = new HashMap<>();
         try {
@@ -418,6 +467,7 @@ public class BreenoShortcutHook extends XposedModule {
                 String id = o.optString("id", "");
                 String label = o.optString("label", id);
                 if (pkg.isEmpty() || id.isEmpty()) continue;
+                // 排除小布与本模块自身的快捷方式，防止自触发循环
                 if (ConfigStore.BREENO_PKG.equals(pkg) || ConfigStore.SELF_PKG.equals(pkg)) continue;
                 String norm = ConfigStore.normalizeCommand(label);
                 if (!norm.isEmpty()) {
@@ -429,6 +479,9 @@ public class BreenoShortcutHook extends XposedModule {
         logMsg(TAG + "Cached " + map.size() + " pinned desktop shortcuts for auto-match");
     }
 
+    /**
+     * 根据归一化口令查找匹配规则：优先匹配用户显式配置，未命中且开启自动匹配时再查桌面快捷方式缓存。
+     */
     private static ConfigStore.Rule findMatchedRule(String norm) {
         if (norm == null || norm.isEmpty()) return null;
         ConfigStore.Rule matched = phraseMap.get(norm);
@@ -439,6 +492,9 @@ public class BreenoShortcutHook extends XposedModule {
         return matched;
     }
 
+    /**
+     * 重置单轮语音会话的拦截与匹配状态，在新的聆听周期开始时调用。
+     */
     private static void resetSessionState() {
         sessionIntercepted.set(false);
         lastMatchedNorm = "";
@@ -448,6 +504,9 @@ public class BreenoShortcutHook extends XposedModule {
         lastLoggedText = "";
     }
 
+    /**
+     * 清空当前已命中的待提交规则状态（识别文本继续变化且不再匹配时调用）。
+     */
     private static void clearMatchedState() {
         lastMatchedNorm = "";
         lastMatchedRule = null;
@@ -455,6 +514,9 @@ public class BreenoShortcutHook extends XposedModule {
         matchedSourceHash = 0;
     }
 
+    /**
+     * 统一处理流式 ASR 或界面文本识别结果：命中规则时立即触发拦截，文本变化失配时清除挂起命中。
+     */
     private static void onRecognizedText(Context ctx, int sourceHash, String raw, boolean fromStreamAsr) {
         ConfigStore.Config cfg = currentConfig;
         if (cfg == null || !cfg.enabled) return;
@@ -462,6 +524,7 @@ public class BreenoShortcutHook extends XposedModule {
         if (norm.isEmpty()) return;
 
         long now = SystemClock.elapsedRealtime();
+        // 已拦截的保护窗口内直接忽略后续识别回调，避免重复触发
         if (sessionIntercepted.get() && (now - lastInterceptMs) < INTERCEPT_GUARD_MS) {
             return;
         }
@@ -483,6 +546,7 @@ public class BreenoShortcutHook extends XposedModule {
             matchedSourceHash = sourceHash;
             executeIntercept(ctx, norm, matched);
         } else if (fromStreamAsr || (matchedSourceHash != 0 && sourceHash == matchedSourceHash)) {
+            // 同一来源的识别文本继续变长/变化且不再命中时，撤销之前挂起的匹配
             if (lastMatchedRule != null) {
                 if (cfg.debugLog) {
                     logMsg(TAG + "Cleared matched [" + lastMatchedNorm + "] because text changed to: [" + norm + "]");
@@ -532,12 +596,14 @@ public class BreenoShortcutHook extends XposedModule {
                             && (a1 == null || a1 instanceof Boolean);
                     if (typesOk && !Boolean.TRUE.equals(a1)) {
                         long now = SystemClock.elapsedRealtime();
+                        // 情况 A：本轮已执行拦截，强制将提交包改为 cancel=true 阻止云端响应
                         if (sessionIntercepted.get() && (now - lastInterceptMs) < INTERCEPT_GUARD_MS) {
                             Object[] args = argList.toArray();
                             args[0] = "interruptByUI_8";
                             args[1] = Boolean.TRUE;
                             return chain.proceed(args);
                         }
+                        // 情况 B：命中结果仍新鲜但尚未派发拦截，补触发一次并取消提交
                         ConfigStore.Rule matched = lastMatchedRule;
                         String norm = lastMatchedNorm;
                         if (matched != null && norm != null && !norm.isEmpty() && (now - lastMatchedMs) <= ASR_MATCH_FRESH_MS) {
@@ -569,6 +635,7 @@ public class BreenoShortcutHook extends XposedModule {
                         boolean shouldCancel = (sessionIntercepted.get() && (now - lastInterceptMs) < INTERCEPT_GUARD_MS)
                                 || (lastMatchedRule != null && (now - lastMatchedMs) <= ASR_MATCH_FRESH_MS);
                         boolean hasCancelTrue = json.contains("\"cancel\":true");
+                        // 在 TCP 报文层再做一次兜底改写，防止漏过构造器拦截
                         if (shouldCancel && !hasCancelTrue) {
                             Object[] args = argList.toArray();
                             args[2] = json.replace("\"payload\":{", "\"payload\":{\"cancel\":true,\"reason\":\"interruptByUI_8\",");
@@ -646,6 +713,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * Hook 小布浮窗根视图或 {@code main_view_controller} 的点击监听，记录用于原生取消聆听的空白区域视图。
+     */
     private void hookBlankCancelView() {
         try {
             hookAllMethods(View.class, "setOnClickListener", chain -> {
@@ -656,6 +726,7 @@ public class BreenoShortcutHook extends XposedModule {
                     return result;
                 }
                 View v = (View) thisObj;
+                // 优先通过浮窗根视图类名识别，再兜底检查资源 ID 名称
                 String clsName = v.getClass().getSimpleName();
                 boolean isFloatRoot = clsName.contains("FloatWindowRootView");
                 if (!isFloatRoot && v.getId() != View.NO_ID) {
@@ -681,6 +752,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 跟踪小布助手当前活跃的 {@link Activity} 引用，供兜底关闭流程使用。
+     */
     private void hookActivityLifecycle() {
         try {
             hookAllMethods(Activity.class, "onResume", chain -> {
@@ -707,6 +781,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * Hook {@link TextView#setText} 作为流式 ASR 的补充识别来源，并检测「聆听中 / 正在听」提示以重置会话。
+     */
     private void hookTextView() {
         try {
             hookAllMethods(TextView.class, "setText", chain -> {
@@ -725,6 +802,7 @@ public class BreenoShortcutHook extends XposedModule {
                 if (norm.isEmpty()) return result;
 
                 if (norm.contains("聆听中") || norm.contains("正在听")) {
+                    // 检测到新一轮聆听提示，清理上一轮状态并刷新监听时间窗
                     resetSessionState();
                     lastListeningMs = SystemClock.elapsedRealtime();
                     if (cfg.autoMatchAllPinned && pinnedShortcutMap.isEmpty()) {
@@ -734,9 +812,11 @@ public class BreenoShortcutHook extends XposedModule {
                 }
 
                 long now = SystemClock.elapsedRealtime();
+                // 仅在聆听时间窗内参与匹配，避免误拦截普通界面文案
                 if (lastListeningMs == 0L || (now - lastListeningMs) > LISTENING_WINDOW_MS) {
                     return result;
                 }
+                // 400ms 内相同命中文本跳过，防止 UI 反复刷新重入
                 if (norm.equals(lastMatchedNorm) && (now - lastMatchedMs) < 400L) {
                     return result;
                 }
@@ -750,6 +830,9 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 懒加载获取主线程 {@link Handler}。
+     */
     private static Handler getMainHandler() {
         if (mainHandler == null) {
             mainHandler = new Handler(Looper.getMainLooper());
@@ -757,6 +840,9 @@ public class BreenoShortcutHook extends XposedModule {
         return mainHandler;
     }
 
+    /**
+     * 反射调用当前捕获的 {@code TcpConnectClient#close()}，在兜底退出时断开语音云端连接。
+     */
     private static void severTcpConnection(String reason) {
         Object tcp = activeTcpClientRef.get();
         if (tcp != null) {
@@ -770,11 +856,16 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 执行命中后的拦截动作：带冷却与幂等保护，立即派发快捷方式及 TTS 播报广播，并优先模拟点击空白区原生取消聆听。
+     */
     private static void executeIntercept(final Context ctx, final String cmd, final ConfigStore.Rule rule) {
         long ts = SystemClock.elapsedRealtime();
+        // CAS 保证单轮对话只执行一次拦截
         if (!sessionIntercepted.compareAndSet(false, true)) {
             return;
         }
+        // 全局冷却保护，避免短时间内重复触发快捷方式
         if (ts - lastCmdExecMs < CMD_EXEC_COOLDOWN_MS) {
             return;
         }
@@ -826,10 +917,14 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    /**
+     * 无可用空白取消视图时的兜底退出：断开 TCP、恢复媒体静音状态、关闭当前 Activity 并延迟结束进程。
+     */
     private static void fallbackForceClose(final Context appCtx) {
         severTcpConnection("fallback");
         if (appCtx != null) {
             try {
+                // 尝试解除媒体流静音，防止强杀进程导致音量状态残留异常
                 AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
                     am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
@@ -845,6 +940,7 @@ public class BreenoShortcutHook extends XposedModule {
                         act.finish();
                     }
                 } catch (Throwable ignored) {}
+                // 延迟一小段时间再杀进程，给 finish() 与广播留出收尾窗口
                 getMainHandler().postDelayed(new Runnable() {
                     @Override
                     public void run() {

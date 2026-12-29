@@ -67,6 +67,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+/**
+ * 模块主界面，提供作用域连通性检测、语音口令规则管理、桌面快捷方式导入、TTS 与全局设置、配置导入导出及更新检查。
+ */
 public class MainActivity extends AppCompatActivity {
     private static final int SCAN_NONE = 0;
     private static final int SCAN_FIRST_INIT = 1;
@@ -152,11 +155,15 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
+    /**
+     * 初始化界面主题、Edge-to-Edge 边距、配置数据、广播监听，并触发作用域检测与自动更新检查。
+     */
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         DynamicColors.applyToActivityIfAvailable(this);
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        // 按当前深浅色模式设置状态栏与导航栏图标前景色
         WindowInsetsControllerCompat insetsCtrl = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (insetsCtrl != null) {
             boolean lightBars = !isNightMode();
@@ -176,12 +183,18 @@ public class MainActivity extends AppCompatActivity {
         maybeAutoCheckUpdate();
     }
 
+    /**
+     * 标记页面至少暂停过一次，便于下次回到前台时重新检测尚未就绪的作用域。
+     */
     @Override
     protected void onPause() {
         super.onPause();
         hasPausedOnce = true;
     }
 
+    /**
+     * 从后台返回且存在未连接的作用域时，自动重新发起一次检测。
+     */
     @Override
     protected void onResume() {
         super.onResume();
@@ -190,6 +203,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 释放延迟回调、注销广播接收器并销毁本地试听用 {@link TextToSpeech} 实例。
+     */
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -204,6 +220,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 绑定视图控件并配置点击事件、开关监听与底部导航切换逻辑。
+     */
     private void bindViews() {
         topBarContainer = findViewById(R.id.topBarContainer);
         topAppBar = findViewById(R.id.topAppBar);
@@ -327,6 +346,9 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * 适配系统状态栏与导航栏安全区，为顶部栏、内容滚动区和底部导航设置内边距。
+     */
     private void applyEdgeToEdgeInsets() {
         final View shortcutsContent = pageShortcuts.getChildAt(0);
         final View settingsContent = pageSettings.getChildAt(0);
@@ -344,6 +366,9 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /**
+     * 将内存中的 {@link ConfigStore.Config} 同步显示到设置页各开关与文本项。
+     */
     private void syncSettingsUi() {
         swGlobalEnabled.setChecked(config.enabled);
         applySwitchTextStyle(tvGlobalEnabledTitle, tvGlobalEnabledDesc, config.enabled);
@@ -362,6 +387,9 @@ public class MainActivity extends AppCompatActivity {
         tvTtsEngine.setText(resolveEngineDisplayName(config.ttsEngine));
     }
 
+    /**
+     * 根据全局启用开关更新暂停提示卡片的可见性及规则列表透明度。
+     */
     private void updateGlobalUiState() {
         if (cardGlobalPaused != null) {
             cardGlobalPaused.setVisibility(config.enabled ? View.GONE : View.VISIBLE);
@@ -371,6 +399,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 注册接收器以处理桌面/小布的心跳回复（{@code ACTION_PONG}）以及桌面快捷方式扫描结果。
+     */
     private void registerScopeReceiver() {
         scopeReceiver = new BroadcastReceiver() {
             @Override
@@ -380,6 +411,7 @@ public class MainActivity extends AppCompatActivity {
                     String src = intent.getStringExtra(ConfigStore.EXTRA_PING_SOURCE);
                     if (ConfigStore.SOURCE_LAUNCHER.equals(src)) {
                         launcherConnected = true;
+                        // 首次连上桌面且尚未完成初始化时，自动触发一次快捷方式扫描
                         if (!config.initializedFromDesktop && !firstScanTriggered) {
                             firstScanTriggered = true;
                             requestDesktopShortcuts(SCAN_FIRST_INIT);
@@ -387,6 +419,7 @@ public class MainActivity extends AppCompatActivity {
                     } else if (ConfigStore.SOURCE_BREENO.equals(src)) {
                         breenoConnected = true;
                     }
+                    // 两个作用域都已响应时提前取消超时计时
                     if (launcherConnected && breenoConnected) {
                         uiHandler.removeCallbacks(pingTimeoutRunnable);
                         checkingScope = false;
@@ -407,6 +440,9 @@ public class MainActivity extends AppCompatActivity {
         registerReceiver(scopeReceiver, filter, Context.RECEIVER_EXPORTED);
     }
 
+    /**
+     * 向系统桌面和小布助手发送心跳广播，检测两者作用域是否均已激活并设置超时回调。
+     */
     private void checkScopeStatus() {
         checkingScope = true;
         launcherConnected = false;
@@ -426,6 +462,9 @@ public class MainActivity extends AppCompatActivity {
         sendBroadcast(pBreeno);
     }
 
+    /**
+     * 根据检测状态更新顶部状态卡片的配色、文案、徽章及新手引导显示。
+     */
     private void updateStatusCard() {
         if (statusCard == null) return;
         boolean allOk = launcherConnected && breenoConnected;
@@ -455,6 +494,9 @@ public class MainActivity extends AppCompatActivity {
         tvSetupGuide.setVisibility(!checkingScope && !allOk ? View.VISIBLE : View.GONE);
     }
 
+    /**
+     * 按连接状态渲染单个作用域（系统桌面/小布助手）的胶囊徽章样式。
+     */
     private void styleBadge(TextView tv, String name, boolean ok) {
         GradientDrawable pill = new GradientDrawable();
         pill.setCornerRadius(dp(999));
@@ -474,6 +516,9 @@ public class MainActivity extends AppCompatActivity {
         tv.setBackground(pill);
     }
 
+    /**
+     * 重新构建并渲染规则列表卡片，或在其为空时展示空状态引导卡片。
+     */
     private void renderRules() {
         rulesContainer.removeAllViews();
         tvRulesHeader.setText(config.rules.isEmpty()
@@ -505,6 +550,7 @@ public class MainActivity extends AppCompatActivity {
             tvSource.setText(resolveAppDisplayName(rule.pkg) + "  ·  " + rule.id);
             tvPhraseBadge.setText("口令：" + rule.phrasesDisplay());
 
+            // 仅在规则覆盖了全局播报策略（静音或自定义文本）时展示播报徽章
             if ("-".equals(rule.customSpeak)) {
                 tvSpeakBadge.setVisibility(View.VISIBLE);
                 tvSpeakBadge.setText("播报：已静音");
@@ -536,6 +582,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 根据单条规则的启用状态切换卡片边框、文字色和口令/播报胶囊配色。
+     */
     private void applyRuleCardStyle(
             MaterialCardView card,
             TextView tvTitle,
@@ -585,6 +634,9 @@ public class MainActivity extends AppCompatActivity {
         tvSpeakBadge.setBackground(speakPill);
     }
 
+    /**
+     * 根据开关状态调整设置项标题和说明文字的强调/弱化配色。
+     */
     private void applySwitchTextStyle(TextView tvTitle, TextView tvDesc, boolean active) {
         if (active) {
             tvTitle.setTextColor(m3Color(com.google.android.material.R.attr.colorOnSurface));
@@ -598,6 +650,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 解析并缓存包名对应的应用显示名称，获取失败时回退为包名本身。
+     */
     private String resolveAppDisplayName(String pkg) {
         if (pkg == null || pkg.isEmpty()) return "";
         String cached = appLabelCache.get(pkg);
@@ -615,6 +670,9 @@ public class MainActivity extends AppCompatActivity {
         return label;
     }
 
+    /**
+     * 向系统桌面派发单条规则的快捷方式执行与 TTS 播报广播，用于界面内一键测试。
+     */
     private void testRule(ConfigStore.Rule rule) {
         if (!launcherConnected) {
             Toast.makeText(this, "系统桌面作用域尚未连接，请先按顶部引导启用模块并重启桌面", Toast.LENGTH_LONG).show();
@@ -633,6 +691,9 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, "已触发桌面快捷方式：" + rule.label, Toast.LENGTH_SHORT).show();
     }
 
+    /**
+     * 向系统桌面请求已固定的快捷方式列表，并按模式启动扫描超时保护。
+     */
     private void requestDesktopShortcuts(int mode) {
         pendingScanMode = mode;
         uiHandler.removeCallbacks(scanTimeoutRunnable);
@@ -647,6 +708,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 手动扫描桌面超时未响应时弹出排查与重检引导对话框。
+     */
     private void showMissingLauncherDialog() {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("未连接系统桌面")
@@ -656,6 +720,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 解析桌面返回的快捷方式列表，区分首次自动初始化与手动导入模式弹出多选导入对话框。
+     */
     private void handleDesktopShortcutsResult(String json, int mode) {
         final List<String[]> allItems = new ArrayList<>();
         try {
@@ -668,6 +735,7 @@ public class MainActivity extends AppCompatActivity {
                 String label = o.optString("label", id);
                 String appLabel = o.optString("appLabel", "");
                 if (pkg.isEmpty() || id.isEmpty()) continue;
+                // 排除小布和本模块自身，避免导入无意义的自触发项
                 if (ConfigStore.BREENO_PKG.equals(pkg) || ConfigStore.SELF_PKG.equals(pkg)) continue;
                 if (!appLabel.isEmpty()) {
                     appLabelCache.put(pkg, appLabel);
@@ -721,6 +789,7 @@ public class MainActivity extends AppCompatActivity {
                     .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
                     .setPositiveButton("导入选中", (dialog, which) -> {
                         int added = 0;
+                        // 倒序插入列表头部，保持用户在弹窗中看到的原始顺序
                         for (int i = newItems.size() - 1; i >= 0; i--) {
                             if (!checked[i]) continue;
                             String[] m = newItems.get(i);
@@ -739,6 +808,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
+        // 手动导入时将未添加项排在前面，方便优先勾选
         final List<String[]> orderedItems = new ArrayList<>(newItems.size() + existingItems.size());
         orderedItems.addAll(newItems);
         orderedItems.addAll(existingItems);
@@ -780,6 +850,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 弹出规则编辑/新建对话框，校验必填项并保存后刷新列表。
+     */
     private void showEditRuleDialog(final ConfigStore.Rule existing, final int editIndex) {
         View view = LayoutInflater.from(this).inflate(R.layout.dialog_edit_rule, null, false);
         final TextInputEditText etLabel = view.findViewById(R.id.etRuleLabel);
@@ -808,6 +881,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     if (label.isEmpty()) label = id;
+                    // 支持中英文逗号或换行符分隔多条口令
                     String[] parts = phrasesRaw.split("[,，\\n]+");
                     ConfigStore.Rule newRule = new ConfigStore.Rule(pkg, id, label, parts, customSpeak,
                             existing == null || existing.enabled);
@@ -823,10 +897,16 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 安全读取输入框的去除首尾空白后的文本内容。
+     */
     private String textOf(TextInputEditText et) {
         return et.getText() == null ? "" : et.getText().toString().trim();
     }
 
+    /**
+     * 查询系统中已安装的 TTS 服务引擎，返回包名到显示名称的有序映射（优先标注 OPPO 语音）。
+     */
     private Map<String, String> queryInstalledTtsEngines() {
         Map<String, String> engines = new LinkedHashMap<>();
         try {
@@ -851,6 +931,9 @@ public class MainActivity extends AppCompatActivity {
         return engines;
     }
 
+    /**
+     * 将 TTS 引擎包名转换为界面友好的中文显示名称。
+     */
     private String resolveEngineDisplayName(String pkg) {
         if (pkg == null || pkg.isEmpty()) return "跟随系统默认";
         if (ConfigStore.ENGINE_OPLUS.equals(pkg)) return "OPPO 语音";
@@ -860,11 +943,15 @@ public class MainActivity extends AppCompatActivity {
         return name != null ? name : pkg;
     }
 
+    /**
+     * 弹出 TTS 引擎选择列表（OPPO 语音置顶，末尾包含跟随系统默认），选中后保存并试听。
+     */
     private void showTtsEngineDialog() {
         Map<String, String> installed = queryInstalledTtsEngines();
         final List<String> pkgList = new ArrayList<>();
         final List<String> nameList = new ArrayList<>();
 
+        // 若安装了 OPPO 语音则置顶推荐，其余引擎保持查询顺序
         if (installed.containsKey(ConfigStore.ENGINE_OPLUS)) {
             pkgList.add(ConfigStore.ENGINE_OPLUS);
             nameList.add(installed.get(ConfigStore.ENGINE_OPLUS));
@@ -891,7 +978,11 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 试听指定 TTS 引擎：桌面已连接时优先通过桌面宿主播报，否则在本地进程初始化临时 {@link TextToSpeech} 播放。
+     */
     private void previewSpeak(final String text, final String enginePkg) {
+        // 桌面已连接时优先通过桌面宿主播报，以与实际语音触发环境一致
         if (launcherConnected) {
             Intent prev = new Intent(ConfigStore.ACTION_SPEAK_PREVIEW);
             prev.setPackage(ConfigStore.LAUNCHER_PKG);
@@ -923,6 +1014,9 @@ public class MainActivity extends AppCompatActivity {
         localPreviewTts = holder[0];
     }
 
+    /**
+     * 构建带 Material Outlined 样式和标准边距的单输入框容器，供弹窗复用。
+     */
     private FrameLayout wrapSingleInput(String hint, String initialText, int inputType, int minLines, final TextInputEditText[] out) {
         TextInputLayout til = new TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle);
         til.setHint(hint);
@@ -942,6 +1036,9 @@ public class MainActivity extends AppCompatActivity {
         return box;
     }
 
+    /**
+     * 弹出全局默认语音播报内容编辑对话框（支持 {@code {label}} 占位符）。
+     */
     private void showSpeakTextDialog() {
         final TextInputEditText[] holder = new TextInputEditText[1];
         FrameLayout box = wrapSingleInput("播报内容（支持 {label}）",
@@ -961,6 +1058,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 将当前配置格式化为带缩进的 JSON 并复制到系统剪贴板。
+     */
     private void exportConfigToClipboard() {
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -973,7 +1073,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 弹出 JSON 导入对话框（若剪贴板内容为 JSON 对象则自动预填），校验通过后覆盖保存并重建界面。
+     */
     private void showImportJsonDialog() {
+        // 剪贴板首字符为 '{' 时自动预填，减少手动粘贴操作
         String prefill = "";
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1012,6 +1116,9 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * 获取当前应用的 versionName；读取失败时返回默认版本号 {@code "1.0.0"}。
+     */
     private String getCurrentVersionName() {
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -1022,6 +1129,9 @@ public class MainActivity extends AppCompatActivity {
         return "1.0.0";
     }
 
+    /**
+     * 按 24 小时冷却间隔静默触发一次 GitHub Release 更新检查。
+     */
     private void maybeAutoCheckUpdate() {
         SharedPreferences sp = getSharedPreferences("breenoshortcut_ui", Context.MODE_PRIVATE);
         long lastCheck = sp.getLong(UPDATE_PREF_KEY, 0L);
@@ -1032,6 +1142,9 @@ public class MainActivity extends AppCompatActivity {
         checkForUpdates(false);
     }
 
+    /**
+     * 在后台线程请求 GitHub 最新 Release 接口并比对版本号，发现新版本时弹窗引导下载。
+     */
     private void checkForUpdates(final boolean manual) {
         if (!checkingUpdate.compareAndSet(false, true)) {
             if (manual) {
@@ -1043,6 +1156,7 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show();
         }
         final String localVersion = getCurrentVersionName();
+        // 先更新检查时间戳，避免网络异常时每次启动重复请求
         getSharedPreferences("breenoshortcut_ui", Context.MODE_PRIVATE)
                 .edit()
                 .putLong(UPDATE_PREF_KEY, System.currentTimeMillis())
@@ -1119,6 +1233,9 @@ public class MainActivity extends AppCompatActivity {
         }, "BreenoShortcut-UpdateCheck").start();
     }
 
+    /**
+     * 按语义化数字段逐位比较远端标签版本是否高于本地版本。
+     */
     private static boolean isNewerVersion(String remoteTag, String localVersion) {
         int[] remote = parseVersionParts(remoteTag);
         int[] local = parseVersionParts(localVersion);
@@ -1133,9 +1250,13 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
+    /**
+     * 将版本字符串（如 {@code v1.2.3-beta}）拆解为纯数字版本段数组。
+     */
     private static int[] parseVersionParts(String raw) {
         if (raw == null) return new int[]{0};
         String s = raw.trim();
+        // 去掉 v/V 前缀及 -beta 等预发布后缀
         if (s.startsWith("v") || s.startsWith("V")) {
             s = s.substring(1);
         }
@@ -1155,6 +1276,9 @@ public class MainActivity extends AppCompatActivity {
         return parts;
     }
 
+    /**
+     * 保存配置到本地并广播同步到小布助手，按需弹出成功提示。
+     */
     private void saveConfig(boolean toast) {
         ConfigStore.saveLocalAndBroadcast(this, config);
         if (toast) {
@@ -1162,27 +1286,45 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 判断当前是否处于系统深色模式。
+     */
     private boolean isNightMode() {
         int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return mode == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    /**
+     * 读取当前主题下的 Material 3 颜色属性，缺失时回退为灰色。
+     */
     private int m3Color(int attr) {
         return MaterialColors.getColor(this, attr, Color.GRAY);
     }
 
+    /**
+     * 返回适配深浅色模式的「正常状态」绿色卡片背景色。
+     */
     private int colorGreenContainer() {
         return isNightMode() ? Color.parseColor("#183823") : Color.parseColor("#E6F4EA");
     }
 
+    /**
+     * 返回适配深浅色模式的「正常状态」绿色前景色。
+     */
     private int colorOnGreenContainer() {
         return isNightMode() ? Color.parseColor("#A8DAB5") : Color.parseColor("#137333");
     }
 
+    /**
+     * 返回适配深浅色模式的「正常状态」绿色边框色。
+     */
     private int colorGreenBorder() {
         return isNightMode() ? Color.parseColor("#3C7D50") : Color.parseColor("#A8DAB5");
     }
 
+    /**
+     * 将 dp 值按当前屏幕密度换算为像素值。
+     */
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
