@@ -9,7 +9,6 @@ import android.content.IntentFilter;
 import android.content.pm.LauncherApps;
 import android.content.pm.ShortcutInfo;
 import android.media.AudioAttributes;
-import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -52,13 +51,10 @@ public class BreenoShortcutHook extends XposedModule {
     private static final long ASR_MATCH_FRESH_MS = 6000L;
     private static final long INTERCEPT_GUARD_MS = 4000L;
     private static final long CMD_EXEC_COOLDOWN_MS = 2500L;
-    private static final long KILL_SELF_DELAY_MS = 50L;
     private static final int STREAM_ASR_SOURCE = -1001;
 
     private static volatile Handler mainHandler;
     private static volatile Context breenoAppContext = null;
-    private static volatile WeakReference<Activity> activeActivityRef = new WeakReference<>(null);
-    private static volatile WeakReference<Object> activeTcpClientRef = new WeakReference<>(null);
     private static volatile WeakReference<View> blankCancelViewRef = new WeakReference<>(null);
 
     private static volatile long lastListeningMs = 0L;
@@ -128,7 +124,6 @@ public class BreenoShortcutHook extends XposedModule {
         if (ConfigStore.BREENO_PKG.equals(pkg)) {
             logMsg(TAG + "Initializing in " + proc + " (libxposed api=" + getApiVersion() + ")");
             hookBreenoConfigSync();
-            hookActivityLifecycle();
             hookBlankCancelView();
             hookBreenoStableProtocol(param.getClassLoader());
             hookTextView();
@@ -514,12 +509,18 @@ public class BreenoShortcutHook extends XposedModule {
         matchedSourceHash = 0;
     }
 
+    private static boolean isFloatingWindowActive() {
+        View blankView = blankCancelViewRef.get();
+        return blankView != null && blankView.isAttachedToWindow();
+    }
+
     /**
-     * 统一处理流式 ASR 或界面文本识别结果：命中规则时立即触发拦截，文本变化失配时清除挂起命中。
+     * 统一处理流式 ASR 或界面文本识别结果：仅在悬浮窗活跃时拦截，命中规则时立即触发拦截，文本变化失配时清除挂起命中。
      */
     private static void onRecognizedText(Context ctx, int sourceHash, String raw, boolean fromStreamAsr) {
         ConfigStore.Config cfg = currentConfig;
         if (cfg == null || !cfg.enabled) return;
+        if (!isFloatingWindowActive()) return;
         String norm = ConfigStore.normalizeCommand(raw);
         if (norm.isEmpty()) return;
 
@@ -674,26 +675,7 @@ public class BreenoShortcutHook extends XposedModule {
             logMsg(TAG + "StreamAsrRecorder hook skipped: " + t);
         }
 
-        // 5. TcpConnectClient: fallback TCP sever when outside floating window
-        try {
-            Class<?> tcpCls = Class.forName(
-                    "com.heytap.speech.engine.connect.core.client.TcpConnectClient", false, cl);
-            XposedInterface.Hooker captureTcp = chain -> {
-                Object result = chain.proceed();
-                Object thisObj = chain.getThisObject();
-                if (thisObj != null) {
-                    activeTcpClientRef = new WeakReference<>(thisObj);
-                }
-                return result;
-            };
-            hookAllConstructors(tcpCls, captureTcp);
-            hookAllMethods(tcpCls, "connect", captureTcp);
-            logMsg(TAG + "Hooked TcpConnectClient");
-        } catch (Throwable t) {
-            logMsg(TAG + "TcpConnectClient hook skipped: " + t);
-        }
-
-        // 6. HeytapSpeechEngine.onDirectiveFilter$speechEngine_release: drop stray server directives
+        // 5. HeytapSpeechEngine.onDirectiveFilter$speechEngine_release: drop stray server directives
         try {
             Class<?> engineCls = Class.forName("com.heytap.speech.engine.HeytapSpeechEngine", false, cl);
             hookAllMethods(engineCls, "onDirectiveFilter$speechEngine_release", chain -> {
@@ -749,35 +731,6 @@ public class BreenoShortcutHook extends XposedModule {
             logMsg(TAG + "Hooked View.setOnClickListener for blank-cancel view");
         } catch (Throwable t) {
             logMsg(TAG + "Failed to hook View.setOnClickListener: " + t);
-        }
-    }
-
-    /**
-     * 跟踪小布助手当前活跃的 {@link Activity} 引用，供兜底关闭流程使用。
-     */
-    private void hookActivityLifecycle() {
-        try {
-            hookAllMethods(Activity.class, "onResume", chain -> {
-                Object result = chain.proceed();
-                Object thisObj = chain.getThisObject();
-                if (thisObj instanceof Activity) {
-                    activeActivityRef = new WeakReference<>((Activity) thisObj);
-                    lastLoggedText = "";
-                }
-                return result;
-            });
-            hookAllMethods(Activity.class, "onPause", chain -> {
-                Object thisObj = chain.getThisObject();
-                if (thisObj instanceof Activity) {
-                    Activity cur = activeActivityRef.get();
-                    if (cur == thisObj) {
-                        activeActivityRef = new WeakReference<>(null);
-                    }
-                }
-                return chain.proceed();
-            });
-        } catch (Throwable t) {
-            logMsg(TAG + "Failed to hook Activity lifecycle: " + t);
         }
     }
 
@@ -841,25 +794,13 @@ public class BreenoShortcutHook extends XposedModule {
     }
 
     /**
-     * 反射调用当前捕获的 {@code TcpConnectClient#close()}，在兜底退出时断开语音云端连接。
-     */
-    private static void severTcpConnection(String reason) {
-        Object tcp = activeTcpClientRef.get();
-        if (tcp != null) {
-            try {
-                Method closeMethod = tcp.getClass().getMethod("close");
-                closeMethod.invoke(tcp);
-                logMsg(TAG + "Severed TcpConnectClient.close() (" + reason + ")");
-            } catch (Throwable t) {
-                logMsg(TAG + "TcpConnectClient.close() failed: " + t);
-            }
-        }
-    }
-
-    /**
-     * 执行命中后的拦截动作：带冷却与幂等保护，立即派发快捷方式及 TTS 播报广播，并优先模拟点击空白区原生取消聆听。
+     * 执行命中后的拦截动作：仅在悬浮窗挂载时拦截，派发快捷方式及 TTS 播报广播，并模拟点击空白区原生取消聆听。
      */
     private static void executeIntercept(final Context ctx, final String cmd, final ConfigStore.Rule rule) {
+        final View blankView = blankCancelViewRef.get();
+        if (blankView == null || !blankView.isAttachedToWindow()) {
+            return;
+        }
         long ts = SystemClock.elapsedRealtime();
         // CAS 保证单轮对话只执行一次拦截
         if (!sessionIntercepted.compareAndSet(false, true)) {
@@ -872,8 +813,6 @@ public class BreenoShortcutHook extends XposedModule {
         lastCmdExecMs = ts;
         lastInterceptMs = ts;
 
-        final View blankView = blankCancelViewRef.get();
-        final boolean hasBlankCancel = blankView != null && blankView.isAttachedToWindow();
         final Context appCtx = ctx != null ? ctx.getApplicationContext() : breenoAppContext;
 
         // 1. Dispatch shortcut + Launcher-hosted TTS immediately
@@ -898,55 +837,12 @@ public class BreenoShortcutHook extends XposedModule {
         }
 
         // 2. Native blank-area performClick() cancel (sends official CancelRecord, no process kill)
-        if (hasBlankCancel) {
-            getMainHandler().post(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        boolean clicked = blankView.performClick();
-                        logMsg(TAG + "Triggered native blank-area performClick() res=" + clicked);
-                    } catch (Throwable t) {
-                        logMsg(TAG + "blankView.performClick() failed, falling back: " + t);
-                        fallbackForceClose(appCtx);
-                    }
-                }
-            });
-        } else {
-            logMsg(TAG + "No attached blank-cancel view, using fallback close");
-            fallbackForceClose(appCtx);
-        }
-    }
-
-    /**
-     * 无可用空白取消视图时的兜底退出：断开 TCP、恢复媒体静音状态、关闭当前 Activity 并延迟结束进程。
-     */
-    private static void fallbackForceClose(final Context appCtx) {
-        severTcpConnection("fallback");
-        if (appCtx != null) {
+        getMainHandler().post(() -> {
             try {
-                // 尝试解除媒体流静音，防止强杀进程导致音量状态残留异常
-                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
-                }
-            } catch (Throwable ignored) {}
-        }
-        getMainHandler().post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Activity act = activeActivityRef.get();
-                    if (act != null && !act.isFinishing()) {
-                        act.finish();
-                    }
-                } catch (Throwable ignored) {}
-                // 延迟一小段时间再杀进程，给 finish() 与广播留出收尾窗口
-                getMainHandler().postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        Process.killProcess(Process.myPid());
-                    }
-                }, KILL_SELF_DELAY_MS);
+                boolean clicked = blankView.performClick();
+                logMsg(TAG + "Triggered native blank-area performClick() res=" + clicked);
+            } catch (Throwable t) {
+                logMsg(TAG + "blankView.performClick() failed: " + t);
             }
         });
     }
