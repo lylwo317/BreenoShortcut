@@ -1,0 +1,1 @@
+-keep class io.github.lylwo317.breenoshortcut.BreenoShortcutHook { *; }
