@@ -112,6 +112,16 @@ export KEY_PASSWORD=your_key_password
 
 ---
 
+## 支持作者
+
+如果「小布捷径」替你省了几回手动点击，顺手点个 Star ⭐ 就挺开心啦；要是觉得特别顺手想请我喝杯咖啡，那我就提前谢谢老板～
+
+<p align="center">
+  <img src="docs/wechat_reward.jpg" width="240" alt="微信赞赏码" />
+</p>
+
+---
+
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
