@@ -714,7 +714,7 @@ public class MainActivity extends AppCompatActivity {
     private void showMissingLauncherDialog() {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("未连接系统桌面")
-                .setMessage("暂未收到系统桌面的响应。请确认已在 Vector / 新版 LSPosed（API 101+）中启用「小布捷径」，并强行停止重启系统桌面。")
+                .setMessage("暂未收到系统桌面的响应。请确认已在 Vector / 新版 LSPosed（API 101+）中启用「小布捷径」，并重启一次手机。")
                 .setPositiveButton("重新检测", (d, w) -> checkScopeStatus())
                 .setNegativeButton("取消", null)
                 .show();
@@ -761,70 +761,33 @@ public class MainActivity extends AppCompatActivity {
         }
 
         final List<String[]> newItems = new ArrayList<>();
-        final List<String[]> existingItems = new ArrayList<>();
         for (String[] m : allItems) {
             if (!existingKeys.contains(m[0] + "\n" + m[1])) {
                 newItems.add(m);
-            } else {
-                existingItems.add(m);
             }
         }
 
-        if (mode == SCAN_FIRST_INIT) {
-            if (newItems.isEmpty()) {
+        if (newItems.isEmpty()) {
+            if (mode == SCAN_FIRST_INIT) {
                 config.initializedFromDesktop = true;
                 saveConfig(false);
-                return;
+            } else {
+                Toast.makeText(this, "桌面全部 " + allItems.size() + " 个快捷方式均已添加", Toast.LENGTH_SHORT).show();
             }
-            final String[] labels = new String[newItems.size()];
-            final boolean[] checked = new boolean[newItems.size()];
-            for (int i = 0; i < newItems.size(); i++) {
-                String[] m = newItems.get(i);
-                String appName = (m.length > 3 && !m[3].isEmpty()) ? m[3] : resolveAppDisplayName(m[0]);
-                labels[i] = m[2] + "  (" + appName + ")";
-                checked[i] = false;
-            }
-            new MaterialAlertDialogBuilder(this)
-                    .setTitle("检测到 " + newItems.size() + " 个桌面快捷方式，请选择导入")
-                    .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
-                    .setPositiveButton("导入选中", (dialog, which) -> {
-                        int added = 0;
-                        // 倒序插入列表头部，保持用户在弹窗中看到的原始顺序
-                        for (int i = newItems.size() - 1; i >= 0; i--) {
-                            if (!checked[i]) continue;
-                            String[] m = newItems.get(i);
-                            config.rules.add(0, new ConfigStore.Rule(m[0], m[1], m[2], new String[]{m[2]}, true));
-                            added++;
-                        }
-                        config.initializedFromDesktop = true;
-                        saveConfig(added > 0);
-                        renderRules();
-                    })
-                    .setNegativeButton("暂不导入", (dialog, which) -> {
-                        config.initializedFromDesktop = true;
-                        saveConfig(false);
-                    })
-                    .show();
             return;
         }
 
-        // 手动导入时将未添加项排在前面，方便优先勾选
-        final List<String[]> orderedItems = new ArrayList<>(newItems.size() + existingItems.size());
-        orderedItems.addAll(newItems);
-        orderedItems.addAll(existingItems);
-
-        final String[] labels = new String[orderedItems.size()];
-        final boolean[] checked = new boolean[orderedItems.size()];
-        for (int i = 0; i < orderedItems.size(); i++) {
-            String[] m = orderedItems.get(i);
-            boolean isNew = i < newItems.size();
+        final String[] labels = new String[newItems.size()];
+        final boolean[] checked = new boolean[newItems.size()];
+        for (int i = 0; i < newItems.size(); i++) {
+            String[] m = newItems.get(i);
             String appName = (m.length > 3 && !m[3].isEmpty()) ? m[3] : resolveAppDisplayName(m[0]);
-            labels[i] = m[2] + "  (" + appName + ")" + (isNew ? "" : " · 已添加");
+            labels[i] = m[2] + "  (" + appName + ")";
             checked[i] = false;
         }
 
-        String dialogTitle = newItems.isEmpty()
-                ? "桌面快捷方式（" + existingItems.size() + " 个，均已添加）"
+        String dialogTitle = mode == SCAN_FIRST_INIT
+                ? "检测到 " + newItems.size() + " 个桌面快捷方式，请选择导入"
                 : "从桌面导入（" + newItems.size() + " 个未添加）";
 
         new MaterialAlertDialogBuilder(this)
@@ -832,21 +795,27 @@ public class MainActivity extends AppCompatActivity {
                 .setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
                 .setPositiveButton("导入选中", (dialog, which) -> {
                     int added = 0;
-                    for (int i = orderedItems.size() - 1; i >= 0; i--) {
+                    // 倒序插入列表头部，保持用户在弹窗中看到的原始顺序
+                    for (int i = newItems.size() - 1; i >= 0; i--) {
                         if (!checked[i]) continue;
-                        String[] m = orderedItems.get(i);
+                        String[] m = newItems.get(i);
                         config.rules.add(0, new ConfigStore.Rule(m[0], m[1], m[2], new String[]{m[2]}, true));
                         added++;
                     }
-                    if (added == 0) {
+                    if (added == 0 && mode != SCAN_FIRST_INIT) {
                         Toast.makeText(this, "未选择要导入的快捷方式", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     config.initializedFromDesktop = true;
-                    saveConfig(true);
+                    saveConfig(added > 0);
                     renderRules();
                 })
-                .setNegativeButton("取消", null)
+                .setNegativeButton(mode == SCAN_FIRST_INIT ? "暂不导入" : "取消", (dialog, which) -> {
+                    if (mode == SCAN_FIRST_INIT) {
+                        config.initializedFromDesktop = true;
+                        saveConfig(false);
+                    }
+                })
                 .show();
     }
 

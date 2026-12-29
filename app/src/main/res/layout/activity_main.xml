@@ -170,7 +170,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="14dp"
                             android:lineSpacingMultiplier="1.35"
-                            android:text="首次启用步骤：\n1. 打开 Vector / 新版 LSPosed（API 101+），启用「小布捷径」（作用域已固定锁定为系统桌面与小布助手）；\n2. 强行停止或重启「系统桌面」与「小布助手」；\n3. 回到本页会自动重新检测。"
+                            android:text="首次启用步骤：\n1. 打开 Vector / 新版 LSPosed（API 101+），启用「小布捷径」（作用域已固定锁定为系统桌面与小布助手）；\n2. 重启一次手机；\n3. 回到本页会自动重新检测。"
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant"
                             android:visibility="gone" />
