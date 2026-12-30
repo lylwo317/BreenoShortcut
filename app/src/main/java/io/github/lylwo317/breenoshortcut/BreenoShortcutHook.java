@@ -56,6 +56,7 @@ public class BreenoShortcutHook extends XposedModule {
     private static volatile Handler mainHandler;
     private static volatile Context breenoAppContext = null;
     private static volatile WeakReference<View> blankCancelViewRef = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> floatSpeechActivityRef = new WeakReference<>(null);
 
     private static volatile long lastListeningMs = 0L;
     private static volatile String lastMatchedNorm = "";
@@ -85,11 +86,12 @@ public class BreenoShortcutHook extends XposedModule {
      * 统一日志输出，优先走 XposedModule 日志接口，未初始化时回退到 Android Log。
      */
     private static void logMsg(String msg) {
+        Log.i(LOG_TAG, msg);
         BreenoShortcutHook inst = moduleInstance;
         if (inst != null) {
-            inst.log(Log.INFO, LOG_TAG, msg);
-        } else {
-            Log.i(LOG_TAG, msg);
+            try {
+                inst.log(Log.INFO, LOG_TAG, msg);
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -124,6 +126,7 @@ public class BreenoShortcutHook extends XposedModule {
         if (ConfigStore.BREENO_PKG.equals(pkg)) {
             logMsg(TAG + "Initializing in " + proc + " (libxposed api=" + getApiVersion() + ")");
             hookBreenoConfigSync();
+            hookFloatSpeechActivity();
             hookBlankCancelView();
             hookBreenoStableProtocol(param.getClassLoader());
             hookTextView();
@@ -511,7 +514,11 @@ public class BreenoShortcutHook extends XposedModule {
 
     private static boolean isFloatingWindowActive() {
         View blankView = blankCancelViewRef.get();
-        return blankView != null && blankView.isAttachedToWindow();
+        if (blankView != null && blankView.isAttachedToWindow()) {
+            return true;
+        }
+        Activity floatAct = floatSpeechActivityRef.get();
+        return floatAct != null && !floatAct.isFinishing() && !floatAct.isDestroyed();
     }
 
     /**
@@ -520,7 +527,6 @@ public class BreenoShortcutHook extends XposedModule {
     private static void onRecognizedText(Context ctx, int sourceHash, String raw, boolean fromStreamAsr) {
         ConfigStore.Config cfg = currentConfig;
         if (cfg == null || !cfg.enabled) return;
-        if (!isFloatingWindowActive()) return;
         String norm = ConfigStore.normalizeCommand(raw);
         if (norm.isEmpty()) return;
 
@@ -540,6 +546,12 @@ public class BreenoShortcutHook extends XposedModule {
         }
 
         ConfigStore.Rule matched = findMatchedRule(norm);
+        if (matched != null && !isFloatingWindowActive()) {
+            View blankView = blankCancelViewRef.get();
+            logMsg(TAG + "Skipped matched [" + norm + "] (src=" + (fromStreamAsr ? "asr" : "tv")
+                    + "): blankView=" + (blankView == null ? "null" : blankView.getClass().getSimpleName() + ",attached=" + blankView.isAttachedToWindow()));
+            return;
+        }
         if (matched != null) {
             lastMatchedNorm = norm;
             lastMatchedRule = matched;
@@ -695,6 +707,35 @@ public class BreenoShortcutHook extends XposedModule {
         }
     }
 
+    private void hookFloatSpeechActivity() {
+        try {
+            hookAllMethods(Activity.class, "onResume", chain -> {
+                Object result = chain.proceed();
+                Object thisObj = chain.getThisObject();
+                if (thisObj instanceof Activity) {
+                    Activity act = (Activity) thisObj;
+                    if (act.getClass().getSimpleName().contains("FloatSpeech")) {
+                        floatSpeechActivityRef = new WeakReference<>(act);
+                    }
+                }
+                return result;
+            });
+            hookAllMethods(Activity.class, "onPause", chain -> {
+                Object thisObj = chain.getThisObject();
+                if (thisObj instanceof Activity) {
+                    Activity cur = floatSpeechActivityRef.get();
+                    if (cur == thisObj) {
+                        floatSpeechActivityRef = new WeakReference<>(null);
+                    }
+                }
+                return chain.proceed();
+            });
+            logMsg(TAG + "Hooked Activity lifecycle for FloatSpeechActivity");
+        } catch (Throwable t) {
+            logMsg(TAG + "Failed to hook FloatSpeechActivity lifecycle: " + t);
+        }
+    }
+
     /**
      * Hook 小布浮窗根视图或 {@code main_view_controller} 的点击监听，记录用于原生取消聆听的空白区域视图。
      */
@@ -794,11 +835,14 @@ public class BreenoShortcutHook extends XposedModule {
     }
 
     /**
-     * 执行命中后的拦截动作：仅在悬浮窗挂载时拦截，派发快捷方式及 TTS 播报广播，并模拟点击空白区原生取消聆听。
+     * 执行命中后的拦截动作：仅在悬浮窗或 FloatSpeechActivity 活跃时拦截，派发快捷方式及 TTS 播报广播并优雅退出。
      */
     private static void executeIntercept(final Context ctx, final String cmd, final ConfigStore.Rule rule) {
         final View blankView = blankCancelViewRef.get();
-        if (blankView == null || !blankView.isAttachedToWindow()) {
+        final boolean hasBlankView = blankView != null && blankView.isAttachedToWindow();
+        final Activity floatAct = floatSpeechActivityRef.get();
+        final boolean hasFloatAct = floatAct != null && !floatAct.isFinishing() && !floatAct.isDestroyed();
+        if (!hasBlankView && !hasFloatAct) {
             return;
         }
         long ts = SystemClock.elapsedRealtime();
@@ -836,14 +880,27 @@ public class BreenoShortcutHook extends XposedModule {
             logMsg(TAG + "Failed to dispatch shortcut broadcast: " + t);
         }
 
-        // 2. Native blank-area performClick() cancel (sends official CancelRecord, no process kill)
-        getMainHandler().post(() -> {
-            try {
-                boolean clicked = blankView.performClick();
-                logMsg(TAG + "Triggered native blank-area performClick() res=" + clicked);
-            } catch (Throwable t) {
-                logMsg(TAG + "blankView.performClick() failed: " + t);
-            }
-        });
+        // 2. Native cancel: prefer blank-area performClick(), otherwise finish() FloatSpeechActivity (no process kill)
+        if (hasBlankView) {
+            getMainHandler().post(() -> {
+                try {
+                    boolean clicked = blankView.performClick();
+                    logMsg(TAG + "Triggered native blank-area performClick() res=" + clicked);
+                } catch (Throwable t) {
+                    logMsg(TAG + "blankView.performClick() failed: " + t);
+                }
+            });
+        } else {
+            getMainHandler().post(() -> {
+                try {
+                    if (!floatAct.isFinishing() && !floatAct.isDestroyed()) {
+                        floatAct.finish();
+                        logMsg(TAG + "Finished FloatSpeechActivity cleanly");
+                    }
+                } catch (Throwable t) {
+                    logMsg(TAG + "floatAct.finish() failed: " + t);
+                }
+            });
+        }
     }
 }
